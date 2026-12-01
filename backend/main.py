@@ -1,12 +1,13 @@
 
+from pathlib import Path
+import sqlite3
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-import sqlite3
+from pydantic import BaseModel, Field
 
 app = FastAPI(title="AI-Study-Companion API")
 
-# Allow requests from the Flutter application
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -15,46 +16,50 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-DATABASE = "study_companion.db"
+# Store the backend database next to this Python file.
+DATABASE = str(Path(__file__).resolve().parent / "study_companion.db")
 
 
-# Database connection
 def get_connection():
     connection = sqlite3.connect(DATABASE)
     connection.row_factory = sqlite3.Row
     return connection
 
 
-# Create notes table
 def create_table():
     connection = get_connection()
 
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS notes (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            title TEXT NOT NULL,
-            subject TEXT NOT NULL,
-            content TEXT NOT NULL,
-            createdAt TEXT NOT NULL
-        )
-    """)
+    try:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                content TEXT NOT NULL,
+                createdAt TEXT NOT NULL
+            )
+        """)
 
-    connection.commit()
-    connection.close()
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_notes_subject
+            ON notes(subject)
+        """)
+
+        connection.commit()
+    finally:
+        connection.close()
 
 
 create_table()
 
 
-# Request data model
 class Note(BaseModel):
-    title: str
-    subject: str
-    content: str
-    createdAt: str
+    title: str = Field(min_length=1)
+    subject: str = Field(min_length=1)
+    content: str = Field(min_length=1)
+    createdAt: str = Field(min_length=1)
 
 
-# Welcome endpoint
 @app.get("/")
 def home():
     return {
@@ -62,94 +67,121 @@ def home():
     }
 
 
-# GET: Retrieve all notes
+@app.get("/health")
+def health():
+    return {
+        "status": "healthy",
+        "application": "AI-Study-Companion"
+    }
+
+
 @app.get("/notes")
 def get_notes():
     connection = get_connection()
 
-    notes = connection.execute(
-        "SELECT * FROM notes ORDER BY id DESC"
-    ).fetchall()
+    try:
+        notes = connection.execute(
+            "SELECT * FROM notes ORDER BY id DESC"
+        ).fetchall()
 
-    connection.close()
+        return [dict(note) for note in notes]
+    finally:
+        connection.close()
 
-    return [dict(note) for note in notes]
 
-
-# POST: Create a new note
 @app.post("/notes", status_code=201)
 def create_note(note: Note):
+    if not note.title.strip() or not note.subject.strip() \
+            or not note.content.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="Title, subject and content cannot be empty."
+        )
+
     connection = get_connection()
 
-    cursor = connection.execute(
-        """
-        INSERT INTO notes (title, subject, content, createdAt)
-        VALUES (?, ?, ?, ?)
-        """,
-        (note.title, note.subject, note.content, note.createdAt)
-    )
+    try:
+        cursor = connection.execute(
+            """
+            INSERT INTO notes (title, subject, content, createdAt)
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                note.title.strip(),
+                note.subject.strip(),
+                note.content.strip(),
+                note.createdAt,
+            )
+        )
 
-    connection.commit()
-    note_id = cursor.lastrowid
-    connection.close()
+        connection.commit()
 
-    return {
-        "message": "Note created successfully",
-        "id": note_id
-    }
+        return {
+            "message": "Note created successfully",
+            "id": cursor.lastrowid,
+        }
+    finally:
+        connection.close()
 
 
-# PUT: Update an existing note
 @app.put("/notes/{note_id}")
 def update_note(note_id: int, note: Note):
+    if not note.title.strip() or not note.subject.strip() \
+            or not note.content.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="Title, subject and content cannot be empty."
+        )
+
     connection = get_connection()
 
-    cursor = connection.execute(
-        """
-        UPDATE notes
-        SET title = ?, subject = ?, content = ?, createdAt = ?
-        WHERE id = ?
-        """,
-        (
-            note.title,
-            note.subject,
-            note.content,
-            note.createdAt,
-            note_id
-        )
-    )
-
-    connection.commit()
-    updated = cursor.rowcount
-    connection.close()
-
-    if updated == 0:
-        raise HTTPException(
-            status_code=404,
-            detail="Note not found"
+    try:
+        cursor = connection.execute(
+            """
+            UPDATE notes
+            SET title = ?, subject = ?, content = ?, createdAt = ?
+            WHERE id = ?
+            """,
+            (
+                note.title.strip(),
+                note.subject.strip(),
+                note.content.strip(),
+                note.createdAt,
+                note_id,
+            )
         )
 
-    return {"message": "Note updated successfully"}
+        connection.commit()
+
+        if cursor.rowcount == 0:
+            raise HTTPException(
+                status_code=404,
+                detail="Note not found"
+            )
+
+        return {"message": "Note updated successfully"}
+    finally:
+        connection.close()
 
 
-# DELETE: Delete a note
 @app.delete("/notes/{note_id}")
 def delete_note(note_id: int):
     connection = get_connection()
 
-    cursor = connection.execute(
-        "DELETE FROM notes WHERE id = ?",
-        (note_id,)
-    )
-
-    connection.commit()
-    deleted = cursor.rowcount
-    connection.close()
-
-    if deleted == 0:
-        raise HTTPException(
-            status_code=404,
-            detail="Note not found"
+    try:
+        cursor = connection.execute(
+            "DELETE FROM notes WHERE id = ?",
+            (note_id,)
         )
 
-    return {"message": "Note deleted successfully"}
+        connection.commit()
+
+        if cursor.rowcount == 0:
+            raise HTTPException(
+                status_code=404,
+                detail="Note not found"
+            )
+
+        return {"message": "Note deleted successfully"}
+    finally:
+        connection.close()
